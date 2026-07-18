@@ -17,6 +17,7 @@ pub struct Config {
 pub struct DownloadConfigSection {
     pub default_output: Option<PathBuf>,
     pub mount_url: Option<String>,
+    pub track_workers: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -25,6 +26,7 @@ pub struct CloudflareConfig {
     pub user_agent: Option<String>,
     pub cf_clearance_timestamp: Option<u64>,
     pub cf_clearance_valid: Option<bool>,
+    pub headless: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,12 +41,14 @@ impl Default for Config {
             download: DownloadConfigSection {
                 default_output: None,
                 mount_url: None,
+                track_workers: None,
             },
             cloudflare: CloudflareConfig {
                 cf_clearance: None,
                 user_agent: None,
                 cf_clearance_timestamp: None,
                 cf_clearance_valid: None,
+                headless: Some(false),
             },
             ui: UiConfig {
                 show_progress: true,
@@ -140,7 +144,6 @@ pub fn display_config(config: &Config) {
     } else {
         println!("Cloudflare Clearance: (not set)");
     }
-
     if let Some(user_agent) = &config.cloudflare.user_agent {
         println!("User Agent: {}", user_agent);
     } else {
@@ -180,6 +183,10 @@ pub fn update_config_value(config: &mut Config, set_expr: &str) -> Result<(), St
                     .as_secs()
             );
         }
+        "headless" => {
+            let val: bool = value.parse().map_err(|_| "Value must be true or false".to_string())?;
+            config.cloudflare.headless = Some(val);
+        }
         "show_progress" | "show-progress" | "progress" => {
             let val: bool = value.parse().map_err(|_| "Value must be true or false".to_string())?;
             config.ui.show_progress = val;
@@ -190,11 +197,11 @@ pub fn update_config_value(config: &mut Config, set_expr: &str) -> Result<(), St
         }
         _ => {
             return Err(format!(
-                "Unknown configuration key: '{}'. Supported keys: output, mount, user_agent, cf_clearance, show_progress, colored_output",
+                "Unknown configuration key: '{}'. Supported keys: output, mount, user_agent, cf_clearance, headless, show_progress, colored_output",
                 key
             ));
         }
-    }
+    };
     
     Ok(())
 }
@@ -204,6 +211,7 @@ pub fn merge_cli_with_config(cli: &Cli, config: &Config) -> (DownloadConfig, Opt
         country: cli.country.clone(),
         metadata: !cli.no_metadata,
         private: cli.private,
+        show_progress: config.ui.show_progress,
     };
 
     let output = cli
@@ -235,17 +243,17 @@ pub fn invalidate_existing_cookies(config: &mut Config) {
     println!("Invalidated existing cf-clearance cookies");
 }
 
-/// Save fetched cf-clearance cookie with timestamp
-pub fn save_fetched_cookie(config: &mut Config, cookie: String) -> Result<()> {
-    config.cloudflare.cf_clearance = Some(cookie.clone());
+pub fn save_fetched_cookie(config: &mut Config, cookie_data: (String, String)) -> Result<()> {
+    let (cookie, user_agent) = cookie_data;
+    config.cloudflare.cf_clearance = Some(cookie);
     config.cloudflare.cf_clearance_valid = Some(true);
     config.cloudflare.cf_clearance_timestamp =
         Some(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs());
 
-    // Also save user agent that was used
-    config.cloudflare.user_agent = Some("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36".to_string());
+    // Save the exact user agent used to fetch the cookie, crucial for bypass!
+    config.cloudflare.user_agent = Some(user_agent);
 
     save_config(config).map_err(|e| anyhow::anyhow!("Failed to save config: {}", e))?;
-    println!("✓ Successfully saved cf-clearance cookie to configuration");
+    println!("✓ Successfully saved cf-clearance cookie and User-Agent to configuration");
     Ok(())
 }

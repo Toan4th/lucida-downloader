@@ -24,10 +24,12 @@ pub async fn run_album_worker(
     skip: SkipConfig,
     running: Arc<AtomicBool>,
     album_worker: usize,
+    cf_cookie: Option<String>,
+    user_agent: Option<String>,
 ) {
     while running.load(Ordering::Relaxed) {
         let Some(url) = urls.lock().unwrap().pop() else {
-            eprintln!("[WORKER {album_worker}] stopped: no queued albums");
+            crate::mprintln!("[WORKER {album_worker}] stopped: no queued albums");
             return;
         };
 
@@ -44,11 +46,13 @@ pub async fn run_album_worker(
             skip,
             running.clone(),
             album_worker,
+            cf_cookie.clone(),
+            user_agent.clone(),
         )
         .await;
     }
 
-    eprintln!("[WORKER {album_worker}] stopped");
+    crate::mprintln!("[WORKER {album_worker}] stopped");
 }
 
 #[expect(clippy::type_complexity)]
@@ -67,6 +71,8 @@ pub async fn run_track_worker(
     config: DownloadConfig,
     album_path: Arc<PathBuf>,
     workers: WorkerIds,
+    cf_cookie: Option<String>,
+    user_agent: Option<String>,
 ) {
     loop {
         let Some((track_number, track)) = tracks.lock().unwrap().pop() else {
@@ -85,6 +91,8 @@ pub async fn run_track_worker(
             &config,
             album_path.clone(),
             workers,
+            cf_cookie.as_deref(),
+            user_agent.as_deref(),
         )
         .await;
     }

@@ -32,14 +32,16 @@ pub async fn download_album(
     skip: SkipConfig,
     running: Arc<AtomicBool>,
     album_worker: usize,
+    cf_cookie: Option<String>,
+    user_agent: Option<String>,
 ) {
-    let Some(page_data) = resolve_album(&client, url, &config, &running, album_worker).await else {
+    let Some(page_data) = resolve_album(&client, url, &config, &running, album_worker, cf_cookie.as_deref(), user_agent.as_deref()).await else {
         return;
     };
 
     let album = AlbumInfo::new(page_data.info, page_data.token);
 
-    eprintln!(
+    crate::mprintln!(
         "[WORKER {album_worker}] downloading album {} - {} with {} tracks",
         album.artist_name, album.title, album.track_count
     );
@@ -83,7 +85,7 @@ pub async fn download_album(
     };
 
     if let Err(e) = fs::create_dir_all(&album_path) {
-        eprintln!(
+        crate::mprintln!(
             "[WORKER {album_worker}] error: failed to create directory {}: {}",
             album_path.display(),
             e
@@ -98,7 +100,7 @@ pub async fn download_album(
     if !skip.tracks {
         let worker_count = track_workers.min(tracks_len);
 
-        eprintln!("[WORKER {album_worker}] spawning {worker_count} track workers");
+        crate::mprintln!("[WORKER {album_worker}] spawning {worker_count} track workers");
 
         for result in future::join_all((1..=worker_count).map(|track_worker| {
             tokio::spawn(workers::run_track_worker(
@@ -115,6 +117,8 @@ pub async fn download_album(
                     track: track_worker,
                     album: album_worker,
                 },
+                cf_cookie.clone(),
+                user_agent.clone(),
             ))
         }))
         .await
@@ -143,12 +147,14 @@ async fn resolve_album(
     config: &DownloadConfig,
     running: &Arc<AtomicBool>,
     album_worker: usize,
+    cf_cookie: Option<&str>,
+    user_agent: Option<&str>,
 ) -> Option<PageData> {
-    eprintln!("[WORKER {album_worker}] resolving album {url}");
+    crate::mprintln!("[WORKER {album_worker}] resolving album {url}");
 
     let html = loop {
         let html =
-            requests::resolve_album(client, url, &config.country, running, album_worker).await?;
+            requests::resolve_album(client, url, &config.country, running, album_worker, cf_cookie, user_agent).await?;
 
         if let Some(error) = [
             "An error occured trying to process your request.",
@@ -158,7 +164,7 @@ async fn resolve_album(
         .into_iter()
         .find(|&error| html.contains(error))
         {
-            eprintln!("[WORKER {album_worker}] HTML contains error: {error}");
+            crate::mprintln!("[WORKER {album_worker}] HTML contains error: {error}");
 
             if !running.load(Ordering::Relaxed) {
                 return None;
@@ -180,11 +186,11 @@ async fn resolve_album(
         Ok(page_data) => Some(page_data),
         Err(e) => {
             if e.to_string().contains("amazon") {
-                eprintln!("[WORKER {album_worker}] Amazon Music is not supported by lucida.to");
-                eprintln!("[WORKER {album_worker}] Please use Qobuz (play.qobuz.com) or Tidal (tidal.com) URLs");
-                eprintln!("[WORKER {album_worker}] Amazon Music URLs are not compatible with this service");
+                crate::mprintln!("[WORKER {album_worker}] Amazon Music is not supported by lucida.to");
+                crate::mprintln!("[WORKER {album_worker}] Please use Qobuz (play.qobuz.com) or Tidal (tidal.com) URLs");
+                crate::mprintln!("[WORKER {album_worker}] Amazon Music URLs are not compatible with this service");
             } else {
-                eprintln!("[WORKER {album_worker}] Error parsing lucida.to response: {}", e);
+                crate::mprintln!("[WORKER {album_worker}] Error parsing lucida.to response: {}", e);
             }
             None
         }
@@ -207,11 +213,13 @@ pub async fn download_track(
     config: &DownloadConfig,
     album_path: Arc<PathBuf>,
     workers: WorkerIds,
+    cf_cookie: Option<&str>,
+    user_agent: Option<&str>,
 ) {
     // HACK(jel): this seems to be the only way to detect tracks that are impossible
     // to download yet
     if matches!(service, Service::Qobuz) && track.producers.is_none() {
-        eprintln!("{workers} skipping unavailable track {}", track.title);
+        crate::mprintln!("{workers} skipping unavailable track {}", track.title);
         return;
     }
 
@@ -229,15 +237,15 @@ pub async fn download_track(
                     .is_some_and(|stem| stem.to_str().unwrap() == file_stem)
         })
     {
-        eprintln!("{workers} track {} is already downloaded", track.title);
+        crate::mprintln!("{workers} track {} is already downloaded", track.title);
         return;
     }
 
-    eprintln!("{workers} downloading track {}", track.title);
+    crate::mprintln!("{workers} downloading track {}", track.title);
 
     'request_track_download: loop {
         let track_download =
-            requests::request_track_download(&client, track, token_expiry, config, workers).await;
+            requests::request_track_download(&client, track, token_expiry, config, workers, cf_cookie, user_agent).await;
 
         let mut last_status: Option<(String, String, Instant)> = None;
 
@@ -252,7 +260,7 @@ pub async fn download_track(
                 (&track_download.status, &track_download.message)
                     != (&last_status.0, &last_status.1)
             }) {
-                eprintln!(
+                crate::mprintln!(
                     "{workers} new download status: {}: {}",
                     track_download.status,
                     track_download.message.replace("{item}", &track.title)
@@ -266,7 +274,7 @@ pub async fn download_track(
             } else if let Some(last_status) = last_status.as_ref()
                 && last_status.2.elapsed() >= Duration::from_secs(30)
             {
-                eprintln!(
+                crate::mprintln!(
                     "{workers} download status stuck for 30 seconds on {}: {}, retrying",
                     last_status.0,
                     last_status.1.replace("{item}", &track.title)
@@ -283,7 +291,7 @@ pub async fn download_track(
         }
 
         'download_track: loop {
-            let Some((mut rx, mime_type)) =
+            let Some((mut rx, mime_type, content_length)) =
                 requests::download_track(&client, &track_download, workers).await
             else {
                 continue 'request_track_download;
@@ -298,11 +306,53 @@ pub async fn download_track(
             let part_path = album_path.join(format!("{file_name}.part"));
             let mut file = BufWriter::new(File::create(&part_path).unwrap());
 
+            let mut pb = None;
+            if config.show_progress {
+                use indicatif::{ProgressBar, ProgressStyle};
+                
+                let style = ProgressStyle::default_bar()
+                    .template("{spinner:.green} [{elapsed_precise}] [{bar:40.cyan/blue}] {bytes}/{total_bytes} ({eta}) {msg}")
+                    .unwrap()
+                    .progress_chars("#>-");
+
+                let bar = if let Some(size) = content_length {
+                    ProgressBar::new(size)
+                } else {
+                    ProgressBar::new_spinner()
+                };
+
+                bar.set_style(style);
+                bar.set_message(track.title.clone());
+
+                if let Some(mp) = crate::ui::MULTI_PROGRESS.get() {
+                    pb = Some(mp.add(bar));
+                } else {
+                    pb = Some(bar);
+                }
+            }
+
             while let Some(result) = rx.recv().await {
                 match result {
-                    Ok(chunk) => file.write_all(&chunk).unwrap(),
-                    Err(()) => continue 'download_track,
+                    Ok(chunk) => {
+                        file.write_all(&chunk).unwrap();
+                        if let Some(pb) = &pb {
+                            pb.inc(chunk.len() as u64);
+                        }
+                    }
+                    Err(()) => {
+                        if let Some(pb) = &pb {
+                            pb.finish_and_clear();
+                            if let Some(mp) = crate::ui::MULTI_PROGRESS.get() {
+                                mp.remove(pb);
+                            }
+                        }
+                        continue 'download_track;
+                    }
                 }
+            }
+
+            if let Some(pb) = &pb {
+                pb.finish_with_message(format!("✓ {}", track.title));
             }
 
             fs::rename(part_path, album_path.join(file_name)).unwrap();
@@ -325,11 +375,11 @@ pub async fn download_album_cover(
     let cover_path = album_path.join("cover.jpg");
 
     if !force_download && cover_path.exists() {
-        eprintln!("[WORKER {album_worker}] {title} album cover is already downloaded");
+        crate::mprintln!("[WORKER {album_worker}] {title} album cover is already downloaded");
         return;
     }
 
-    eprintln!("[WORKER {album_worker}] downloading {title} album cover");
+    crate::mprintln!("[WORKER {album_worker}] downloading {title} album cover");
 
     let url = match service {
         Service::Qobuz => {
@@ -339,7 +389,7 @@ pub async fn download_album_cover(
         }
         Service::Tidal => Cow::Borrowed(url),
         Service::Amazon => {
-            eprintln!("[WORKER {album_worker}] Amazon Music is not supported for cover downloads");
+            crate::mprintln!("[WORKER {album_worker}] Amazon Music is not supported for cover downloads");
             return;
         }
     };

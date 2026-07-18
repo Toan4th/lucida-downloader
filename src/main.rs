@@ -22,6 +22,7 @@ mod text_utils;
 mod ui;
 mod workers;
 mod tui;
+mod term_guard;
 
 use config::{load_config, save_config, display_config, merge_cli_with_config, get_cloudflare_headers, Config, invalidate_existing_cookies, save_fetched_cookie};
 use ui::DownloadProgress;
@@ -66,7 +67,7 @@ async fn main() {
         invalidate_existing_cookies(&mut config);
         
         println!("Starting cf-clearance fetch process for lucida.to...");
-        match cf_fetcher::fetch_cf_clearance_with_retry().await {
+        match cf_fetcher::fetch_cf_clearance_with_retry(false).await {
             Ok(cookie) => {
                 if let Err(e) = save_fetched_cookie(&mut config, cookie) {
                     eprintln!("Warning: Failed to save cookie: {}", e);
@@ -124,7 +125,7 @@ async fn main() {
             ui.print_info(&format!("Using User-Agent: {}", user_agent));
         }
 
-        if let Some(cf_clearance) = cf_clearance {
+        if let Some(ref cf_clearance) = cf_clearance {
             client = client.default_headers(HeaderMap::from_iter([(
                 COOKIE,
                 format!("cf_clearance={cf_clearance}").try_into().unwrap(),
@@ -173,6 +174,8 @@ async fn main() {
         eprintln!("Stopping gracefully");
     });
 
+    let _term_guard = crate::term_guard::TerminalGuard::new();
+
     for result in future::join_all((1..=worker_count).map(|album_worker| {
         tokio::spawn(workers::run_album_worker(
             client.clone(),
@@ -190,6 +193,8 @@ async fn main() {
             },
             running.clone(),
             album_worker,
+            cf_clearance.clone(),
+            user_agent.clone(),
         ))
     }))
     .await

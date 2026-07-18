@@ -127,6 +127,7 @@ pub struct DownloadConfig {
     pub country: String,
     pub metadata: bool,
     pub private: bool,
+    pub show_progress: bool,
 }
 
 #[derive(Clone, Copy)]

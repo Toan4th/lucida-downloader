@@ -151,3 +151,16 @@ pub fn format_duration(seconds: f64) -> String {
         format!("{}s", seconds)
     }
 }
+
+pub static MULTI_PROGRESS: std::sync::OnceLock<indicatif::MultiProgress> = std::sync::OnceLock::new();
+
+#[macro_export]
+macro_rules! mprintln {
+    ($($arg:tt)*) => {
+        if let Some(mp) = crate::ui::MULTI_PROGRESS.get() {
+            let _ = mp.println(format!($($arg)*));
+        } else {
+            eprintln!($($arg)*);
+        }
+    };
+}

@@ -4,20 +4,23 @@ use dialoguer::{Select, Input, Confirm};
 use crate::config::{Config, save_config, display_config};
 
 pub async fn run_tui(config: &mut Config) {
-    println!("========================================");
-    println!("       Lucida Music Downloader          ");
-    println!("========================================");
-
     loop {
+        let _ = dialoguer::console::Term::stdout().clear_screen();
+        
+        println!("========================================");
+        println!("       Lucida Music Downloader          ");
+        println!("========================================");
+
         let options = &[
-            "1. Download Album(s) from URL",
-            "2. Configure Download Location",
-            "3. Cloudflare Bypass Settings",
-            "4. UI & Performance Settings",
-            "5. Exit"
+            "1. Download from URL (Album/Track)",
+            "2. Search & Download Music",
+            "3. Configure Download Location",
+            "4. Cloudflare Bypass Settings",
+            "5. UI & Performance Settings",
+            "6. Exit"
         ];
 
-        let selection = Select::new()
+        let selection = Select::new().clear(true)
             .with_prompt("Main Menu")
             .items(options)
             .default(0)
@@ -28,7 +31,7 @@ pub async fn run_tui(config: &mut Config) {
             0 => {
                 // Download Album(s)
                 let input_url: String = Input::new()
-                    .with_prompt("Enter Album URL(s) (space-separated)")
+                    .with_prompt("Enter Album/Track URL(s) (or 'q' to go back)")
                     .interact_text()
                     .unwrap();
 
@@ -38,27 +41,32 @@ pub async fn run_tui(config: &mut Config) {
                     .filter(|s| !s.is_empty())
                     .collect();
 
-                if urls.is_empty() {
-                    println!("No URLs entered.");
+                if urls.is_empty() || urls[0] == "q" || urls[0] == "quit" || urls[0] == "back" {
                     continue;
                 }
 
                 // Run download
                 run_tui_download(urls, config).await;
+                println!("\nPress Enter to continue...");
+                let _ = std::io::stdin().read_line(&mut String::new());
             }
             1 => {
+                // Search & Download
+                search_and_download_menu(config).await;
+            }
+            2 => {
                 // Configure Download Location
                 configure_location(config).await;
             }
-            2 => {
+            3 => {
                 // Cloudflare Bypass Settings
                 configure_cloudflare(config).await;
             }
-            3 => {
+            4 => {
                 // UI & Performance Settings
                 configure_ui_settings(config).await;
             }
-            4 => {
+            5 => {
                 println!("Goodbye!");
                 break;
             }
@@ -69,6 +77,8 @@ pub async fn run_tui(config: &mut Config) {
 
 async fn configure_location(config: &mut Config) {
     loop {
+        let _ = dialoguer::console::Term::stdout().clear_screen();
+
         let current_path = config.download.default_output
             .as_ref()
             .map_or_else(|| "Not set (uses current directory)".to_string(), |p| p.display().to_string());
@@ -89,7 +99,7 @@ async fn configure_location(config: &mut Config) {
             "4. Go Back"
         ];
 
-        let selection = Select::new()
+        let selection = Select::new().clear(true)
             .with_prompt("Select Output Type")
             .items(options)
             .default(0)
@@ -194,6 +204,8 @@ async fn configure_location(config: &mut Config) {
 
 async fn configure_cloudflare(config: &mut Config) {
     loop {
+        let _ = dialoguer::console::Term::stdout().clear_screen();
+
         println!("\n--- Cloudflare Cookie Settings ---");
         display_config(config);
         println!("----------------------------------");
@@ -205,7 +217,7 @@ async fn configure_cloudflare(config: &mut Config) {
             "4. Go Back"
         ];
 
-        let selection = Select::new()
+        let selection = Select::new().clear(true)
             .with_prompt("Select Action")
             .items(options)
             .default(0)
@@ -216,14 +228,18 @@ async fn configure_cloudflare(config: &mut Config) {
             0 => {
                 println!("Starting browser automation to fetch cookie...");
                 crate::invalidate_existing_cookies(config);
-                match crate::cf_fetcher::fetch_cf_clearance_with_retry().await {
+                match crate::cf_fetcher::fetch_cf_clearance_with_retry(false).await {
                     Ok(cookie) => {
                         if let Err(e) = crate::save_fetched_cookie(config, cookie) {
                             println!("Warning: Failed to save cookie: {}", e);
+                        println!("\nPress Enter to continue...");
+                        let _ = std::io::stdin().read_line(&mut String::new());
                         }
                     }
                     Err(e) => {
                         println!("Failed to fetch cf-clearance: {}", e);
+                        println!("\nPress Enter to continue...");
+                        let _ = std::io::stdin().read_line(&mut String::new());
                     }
                 }
             }
@@ -260,19 +276,25 @@ async fn configure_cloudflare(config: &mut Config) {
 
 async fn configure_ui_settings(config: &mut Config) {
     loop {
+        let _ = dialoguer::console::Term::stdout().clear_screen();
+
+        let track_workers = config.download.track_workers.unwrap_or(4);
+
         println!("\n--- UI & Performance Configuration ---");
         println!("Show Progress Bars: {}", config.ui.show_progress);
         println!("Colored Output:     {}", config.ui.colored_output);
+        println!("Track Workers:      {}", track_workers);
         println!("--------------------------------------");
 
         let options = &[
             "1. Toggle Progress Bars",
             "2. Toggle Colored Output",
-            "3. Go Back"
+            "3. Change Concurrent Track Workers",
+            "4. Go Back"
         ];
 
-        let selection = Select::new()
-            .with_prompt("Select Setting to Toggle")
+        let selection = Select::new().clear(true)
+            .with_prompt("Select Setting to Change")
             .items(options)
             .default(0)
             .interact()
@@ -289,7 +311,22 @@ async fn configure_ui_settings(config: &mut Config) {
                 let _ = save_config(config);
                 println!("✓ Colored output set to: {}", config.ui.colored_output);
             }
-            2 => break,
+            2 => {
+                let workers: String = Input::new()
+                    .with_prompt("Enter number of concurrent track workers (e.g. 1-8)")
+                    .default(track_workers.to_string())
+                    .interact_text()
+                    .unwrap();
+                
+                if let Ok(w) = workers.parse::<usize>() {
+                    config.download.track_workers = Some(w);
+                    let _ = save_config(config);
+                    println!("✓ Track workers set to: {}", w);
+                } else {
+                    println!("Invalid number entered.");
+                }
+            }
+            3 => break,
             _ => unreachable!()
         }
     }
@@ -405,6 +442,8 @@ async fn run_tui_download(urls: Vec<String>, config: &Config) {
 
     println!("Starting download for {} albums...", urls.len());
 
+    crate::ui::MULTI_PROGRESS.get_or_init(|| indicatif::MultiProgress::new());
+
     let (cf_clearance, user_agent) = if config.cloudflare.cf_clearance_valid.unwrap_or(false) {
         (config.cloudflare.cf_clearance.clone(), config.cloudflare.user_agent.clone())
     } else {
@@ -416,12 +455,24 @@ async fn run_tui_download(urls: Vec<String>, config: &Config) {
         if let Some(ref user_agent) = user_agent {
             client = client.user_agent(user_agent.clone());
         }
-        if let Some(cf_clearance) = cf_clearance {
-            client = client.default_headers(reqwest::header::HeaderMap::from_iter([(
-                reqwest::header::COOKIE,
-                format!("cf_clearance={cf_clearance}").try_into().unwrap(),
-            )]));
+        
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7".parse().unwrap());
+        headers.insert("Accept-Language", "en-US,en;q=0.9".parse().unwrap());
+        headers.insert("Sec-Ch-Ua", "\"Chromium\";v=\"124\", \"Google Chrome\";v=\"124\", \"Not-A.Brand\";v=\"99\"".parse().unwrap());
+        headers.insert("Sec-Ch-Ua-Mobile", "?0".parse().unwrap());
+        headers.insert("Sec-Ch-Ua-Platform", "\"macOS\"".parse().unwrap());
+        headers.insert("Sec-Fetch-Dest", "document".parse().unwrap());
+        headers.insert("Sec-Fetch-Mode", "navigate".parse().unwrap());
+        headers.insert("Sec-Fetch-Site", "none".parse().unwrap());
+        headers.insert("Sec-Fetch-User", "?1".parse().unwrap());
+        headers.insert("Upgrade-Insecure-Requests", "1".parse().unwrap());
+
+        if let Some(ref cf_clearance) = cf_clearance {
+            headers.insert(reqwest::header::COOKIE, format!("cf_clearance={cf_clearance}").try_into().unwrap());
         }
+        
+        client = client.default_headers(headers);
         client.build().unwrap()
     };
 
@@ -429,6 +480,7 @@ async fn run_tui_download(urls: Vec<String>, config: &Config) {
         country: "auto".to_string(),
         metadata: true,
         private: false,
+        show_progress: config.ui.show_progress,
     };
 
     let skip_config = crate::models::SkipConfig {
@@ -440,7 +492,9 @@ async fn run_tui_download(urls: Vec<String>, config: &Config) {
     let urls_arc = std::sync::Arc::new(std::sync::Mutex::new(urls));
     let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let worker_count = 1.min(urls_len);
+    let track_workers_config = config.download.track_workers.unwrap_or(4);
 
+    let _term_guard = crate::term_guard::TerminalGuard::new();
     let mut handles = Vec::new();
     for album_worker in 1..=worker_count {
         let client_clone = client.clone();
@@ -448,6 +502,8 @@ async fn run_tui_download(urls: Vec<String>, config: &Config) {
         let output_clone = output.clone();
         let dc_clone = download_config.clone();
         let running_clone = running.clone();
+        let cf_clone = cf_clearance.clone();
+        let ua_clone = user_agent.clone();
 
         handles.push(tokio::spawn(async move {
             crate::workers::run_album_worker(
@@ -459,10 +515,12 @@ async fn run_tui_download(urls: Vec<String>, config: &Config) {
                 None,
                 false,
                 dc_clone,
-                4,
+                track_workers_config,
                 skip_config,
                 running_clone,
                 album_worker,
+                cf_clone,
+                ua_clone,
             ).await;
         }));
     }
@@ -473,3 +531,164 @@ async fn run_tui_download(urls: Vec<String>, config: &Config) {
 
     println!("Download workflow completed!");
 }
+
+async fn search_and_download_menu(config: &mut Config) {
+    let query: String = Input::new()
+        .with_prompt("Enter search query (or 'q' to go back)")
+        .interact_text()
+        .unwrap();
+
+    let trimmed = query.trim();
+    if trimmed.is_empty() || trimmed == "q" || trimmed == "quit" || trimmed == "back" {
+        return;
+    }
+
+    let services = &["Qobuz (default)", "Tidal", "Amazon Music (broken)", "Deezer", "Spotify", "SoundCloud", "Go Back"];
+    let service_selection = Select::new().clear(true)
+        .with_prompt("Select Service to Search")
+        .items(services)
+        .default(0)
+        .interact()
+        .unwrap();
+
+    if service_selection == services.len() - 1 {
+        return;
+    }
+
+    let service_id = match service_selection {
+        0 => "qobuz",
+        1 => "tidal",
+        2 => "amazon",
+        3 => "deezer",
+        4 => "spotify",
+        5 => "soundcloud",
+        _ => unreachable!(),
+    };
+
+    println!("Searching Lucida for \"{}\" on {}...", query, services[service_selection]);
+
+    // Build the request client
+    let (cf_clearance, user_agent) = if config.cloudflare.cf_clearance_valid.unwrap_or(false) {
+        (config.cloudflare.cf_clearance.clone(), config.cloudflare.user_agent.clone())
+    } else {
+        (None, None)
+    };
+
+    let client = {
+        let mut client = reqwest::ClientBuilder::new();
+        if let Some(ref user_agent) = user_agent {
+            client = client.user_agent(user_agent.clone());
+        }
+        
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7".parse().unwrap());
+        headers.insert("Accept-Language", "en-US,en;q=0.9".parse().unwrap());
+        headers.insert("Sec-Ch-Ua", "\"Chromium\";v=\"124\", \"Google Chrome\";v=\"124\", \"Not-A.Brand\";v=\"99\"".parse().unwrap());
+        headers.insert("Sec-Ch-Ua-Mobile", "?0".parse().unwrap());
+        headers.insert("Sec-Ch-Ua-Platform", "\"macOS\"".parse().unwrap());
+        headers.insert("Sec-Fetch-Dest", "document".parse().unwrap());
+        headers.insert("Sec-Fetch-Mode", "navigate".parse().unwrap());
+        headers.insert("Sec-Fetch-Site", "none".parse().unwrap());
+        headers.insert("Sec-Fetch-User", "?1".parse().unwrap());
+        headers.insert("Upgrade-Insecure-Requests", "1".parse().unwrap());
+
+        if let Some(ref cf_clearance) = cf_clearance {
+            headers.insert(reqwest::header::COOKIE, format!("cf_clearance={cf_clearance}").try_into().unwrap());
+        }
+        
+        client = client.default_headers(headers);
+        client.build().unwrap()
+    };
+
+    let country = match service_id {
+        "qobuz" => "GB",
+        "deezer" => "FR",
+        _ => "US",
+    };
+
+    match crate::requests::search_tracks(&client, &query, service_id, country, cf_clearance.as_deref(), user_agent.as_deref()).await {
+        Ok(tracks) => {
+            if tracks.is_empty() {
+                println!("No results found.");
+                println!("\nPress Enter to continue...");
+                let _ = std::io::stdin().read_line(&mut String::new());
+                return;
+            }
+
+            println!("\nFound {} results:", tracks.len());
+            
+            let max_artist_len = tracks.iter().map(|t| t.artist.chars().count()).max().unwrap_or(0).min(30);
+            let max_title_len = tracks.iter().map(|t| t.name.chars().count()).max().unwrap_or(0).min(40);
+            
+            let truncate_pad = |s: &str, max: usize| -> String {
+                let chars: Vec<char> = s.chars().collect();
+                if chars.len() > max {
+                    let mut truncated: String = chars.into_iter().take(max - 3).collect();
+                    truncated.push_str("...");
+                    truncated
+                } else {
+                    let mut padded = String::from(s);
+                    padded.push_str(&" ".repeat(max - chars.len()));
+                    padded
+                }
+            };
+
+            let mut display_options: Vec<String> = tracks.iter()
+                .map(|t| {
+                    let artist_col = truncate_pad(&t.artist, max_artist_len);
+                    let title_col = truncate_pad(&t.name, max_title_len);
+                    
+                    format!("{}   {}   {}", 
+                        dialoguer::console::style(artist_col).cyan(), 
+                        title_col, 
+                        dialoguer::console::style(t.album.clone()).dim()
+                    )
+                })
+                .collect();
+            display_options.push("Cancel".to_string());
+
+            let track_selection = Select::new().clear(true)
+                .with_prompt("Select track to download")
+                .items(&display_options)
+                .default(0)
+                .interact()
+                .unwrap();
+
+            if track_selection < tracks.len() {
+                let selected_track = &tracks[track_selection];
+                
+                let mut download_url = selected_track.url.clone();
+                let mut is_album = false;
+                
+                if let Some(album_url) = &selected_track.album_url {
+                    let dl_album = dialoguer::Confirm::new()
+                        .with_prompt(format!("Download the entire album '{}' instead?", selected_track.album))
+                        .default(false)
+                        .interact()
+                        .unwrap();
+                        
+                    if dl_album {
+                        download_url = album_url.clone();
+                        is_album = true;
+                    }
+                }
+
+                if is_album {
+                    println!("Downloading album \"{}\" by {}...", selected_track.album, selected_track.artist);
+                } else {
+                    println!("Downloading track \"{}\" by {}...", selected_track.name, selected_track.artist);
+                }
+                run_tui_download(vec![download_url], config).await;
+                println!("\nPress Enter to continue...");
+                let _ = std::io::stdin().read_line(&mut String::new());
+            }
+        }
+        Err(e) => {
+            println!("Error performing search: {}", e);
+            println!("Note: If you got a 403 Forbidden error, you may need to refresh your Cloudflare bypass cookie.");
+            println!("\nPress Enter to continue...");
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }
+    }
+}
+
